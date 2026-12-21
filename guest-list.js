@@ -8,6 +8,7 @@ const STATUSES = [
 
 const SUMMARY_SCOPES = [
   { id: "invited", label: "Invited" },
+  { id: "attendees", label: "Likely attendees" },
   { id: "maybe", label: "Maybe" },
   { id: "unsorted", label: "Not yet sorted" },
   { id: "all", label: "Everyone" },
@@ -26,12 +27,27 @@ const RELATIONSHIPS = [
   { id: "other", label: "Other" },
 ];
 
+const LIKELIHOODS = [
+  { id: "lock", label: "Lock", weight: 1 },
+  { id: "likely", label: "Likely", weight: 0.75 },
+  { id: "unsure", label: "Unsure", weight: 0.5 },
+  { id: "unlikely", label: "Unlikely", weight: 0.1 },
+  { id: "not_attending", label: "Not attending", weight: 0 },
+];
+const UNASSESSED = { id: "unassessed", label: "Unassessed", weight: 0.5 };
+const LIKELIHOOD_FILTERS = [...LIKELIHOODS, UNASSESSED];
+const likelihoodFor = (person) => LIKELIHOODS.find(item => item.id === person.likelihood) || UNASSESSED;
+const isLikelyAttendee = (person) => person.status === "invited" &&
+  (person.likelihood === "lock" || person.likelihood === "likely");
+
 const state = { version: 1, people: [], parties: [] };
 
 const ui = {
   search: "",
   sides: new Set(),
   relationships: new Set(),
+  likelihoods: new Set(),
+  attendeesOnly: false,
   weddingParty: false,
   notWeddingParty: false,
   hasPlusOne: false,
@@ -93,6 +109,7 @@ function normalizePerson(raw) {
     status: normalizeStatus(person.status),
     side: SIDES.some((item) => item.id === person.side) ? person.side : null,
     relationship: RELATIONSHIPS.some((item) => item.id === person.relationship) ? person.relationship : null,
+    likelihood: LIKELIHOODS.some((item) => item.id === person.likelihood) ? person.likelihood : null,
     weddingParty: Boolean(person.weddingParty),
     tags: [...new Set(tags.map((tag) => String(tag).trim()).filter(Boolean))].slice(0, 24),
     notes: String(person.notes || "").slice(0, 2000),
@@ -192,6 +209,8 @@ function filtersActive() {
     ui.search.trim() ||
     ui.sides.size ||
     ui.relationships.size ||
+    ui.likelihoods.size ||
+    ui.attendeesOnly ||
     ui.weddingParty ||
     ui.notWeddingParty ||
     ui.hasPlusOne ||
@@ -202,6 +221,8 @@ function filtersActive() {
 function matches(person) {
   if (ui.sides.size && !ui.sides.has(person.side)) return false;
   if (ui.relationships.size && !ui.relationships.has(person.relationship)) return false;
+  if (ui.likelihoods.size && !ui.likelihoods.has(likelihoodFor(person).id)) return false;
+  if (ui.attendeesOnly && !isLikelyAttendee(person)) return false;
   if (ui.weddingParty && !person.weddingParty) return false;
   if (ui.notWeddingParty && person.weddingParty) return false;
   if (ui.hasPlusOne && !personHasPlus(person)) return false;
@@ -246,6 +267,7 @@ function addPerson(raw) {
     status: "unsorted",
     side: null,
     relationship: null,
+    likelihood: null,
     weddingParty: false,
     tags: [],
     notes: "",
@@ -335,7 +357,8 @@ function deleteCurrent() {
 
 function setChoice(group, value) {
   const person = current();
-  if (!person || (group !== "side" && group !== "relationship")) return;
+  if (!person || !["side", "relationship", "likelihood"].includes(group)) return;
+  if (group === "likelihood" && !LIKELIHOODS.some(item => item.id === value)) return;
   person[group] = person[group] === value ? null : value;
   save();
   render();
@@ -389,6 +412,14 @@ function rsvpTotal(people) {
   return people.reduce((sum, person) => sum + rsvpHeadcount(person), 0);
 }
 
+function attendanceStats(people) {
+  const invited = people.filter(person => person.status === "invited");
+  const unassessed = rsvpTotal(invited.filter(person => likelihoodFor(person).id === "unassessed"));
+  const likely = rsvpTotal(invited.filter(isLikelyAttendee));
+  const estimate = Math.round(invited.reduce((sum, person) => sum + rsvpHeadcount(person) * likelihoodFor(person).weight, 0));
+  return { estimate, likely, unassessed, invited: rsvpTotal(invited) };
+}
+
 function summaryCountWeight(person) {
   if (person.status === "invited") return rsvpHeadcount(person);
   return 1;
@@ -405,9 +436,10 @@ function renderSummary() {
     summary.textContent = "No guests yet. Add a name to start the list.";
   } else {
     const rsvpLine = rsvp !== invited.length
-      ? `${rsvp} people RSVP (${invited.length} invited cards, ${plusCards} with an unnamed +1)`
-      : `${rsvp} people RSVP`;
-    summary.textContent = `${rsvpLine} · ${unsorted} not yet sorted · ${maybe} maybe`;
+      ? `${rsvp} invited people (${invited.length} cards, ${plusCards} with an unnamed +1)`
+      : `${rsvp} invited people`;
+    const attendance = attendanceStats(invited);
+    summary.textContent = `${rsvpLine} · ~${attendance.estimate} estimated attendees · ${attendance.likely} lock/likely · ${attendance.unassessed} unassessed (50% assumed) · ${unsorted} not yet sorted · ${maybe} maybe`;
   }
 
   const filterLine = document.getElementById("filter-summary");
@@ -451,7 +483,12 @@ function renderFilters() {
       ${RELATIONSHIPS.map((item) => chip("relationship", item.id, item.label, ui.relationships.has(item.id))).join("")}
     </div>
     <div class="filter-group">
+      <span class="filter-label">Likelihood</span>
+      ${LIKELIHOOD_FILTERS.map(item => chip("likelihood", item.id, item.label, ui.likelihoods.has(item.id), `${Math.round(item.weight * 100)}% planning weight`)).join("")}
+    </div>
+    <div class="filter-group">
       <span class="filter-label">More</span>
+      ${chip("attendees", "1", "Likely attendees only", ui.attendeesOnly, "Invited guests marked Lock or Likely")}
       ${chip("weddingParty", "1", "Wedding party", ui.weddingParty)}
       ${chip("hasPlusOne", "1", "Has a +1", ui.hasPlusOne, "Unnamed plus-one, or linked to another named guest")}
     </div>
@@ -464,6 +501,12 @@ function pillsHtml(person) {
   const pills = [];
   if (person.side) pills.push(`<span class="pill pill-${person.side}">${esc(labelFor(SIDES, person.side))}</span>`);
   if (person.relationship) pills.push(`<span class="pill">${esc(labelFor(RELATIONSHIPS, person.relationship))}</span>`);
+  if (person.likelihood) {
+    const likelihood = likelihoodFor(person);
+    const style = ["lock", "likely"].includes(likelihood.id) ? "background:#e3f1e8;color:#24533b" :
+      likelihood.id === "unsure" ? "background:#f3ecdf;color:#6a542f" : "background:#f5e5e3;color:#803b3b";
+    pills.push(`<span class="pill" style="${style}" title="Attendance likelihood">${esc(likelihood.label)}</span>`);
+  }
   if (person.weddingParty) pills.push(`<span class="pill pill-party">Wedding party</span>`);
   person.tags.slice(0, 4).forEach((tag) => {
     pills.push(`<span class="pill pill-tag">${esc(tag)}</span>`);
@@ -535,6 +578,7 @@ function matchedPeople() {
 function summaryCohort() {
   const people = matchedPeople();
   if (ui.summaryScope === "all") return people;
+  if (ui.summaryScope === "attendees") return people.filter(isLikelyAttendee);
   return people.filter((person) => person.status === ui.summaryScope);
 }
 
@@ -571,6 +615,7 @@ function renderSummarySheet() {
   const scopeLabel = labelFor(SUMMARY_SCOPES, ui.summaryScope);
   const invitedInCohort = cohort.filter((person) => person.status === "invited");
   const rsvpInCohort = rsvpTotal(invitedInCohort);
+  const attendance = attendanceStats(cohort);
 
   if (scopeLine) {
     if (!matched.length) {
@@ -580,10 +625,12 @@ function renderSummarySheet() {
     } else if (ui.summaryScope === "invited") {
       const plusCards = cohort.filter((person) => person.unnamedPlusOne).length;
       scopeLine.textContent = plusCards
-        ? `${rsvpInCohort} people RSVP · ${cohort.length} invited cards (${plusCards} with an unnamed +1)`
-        : `${rsvpInCohort} people RSVP · ${cohort.length} invited cards`;
+        ? `${rsvpInCohort} invited people · ${cohort.length} invited cards (${plusCards} with an unnamed +1)`
+        : `${rsvpInCohort} invited people · ${cohort.length} invited cards`;
+    } else if (ui.summaryScope === "attendees") {
+      scopeLine.textContent = `${rsvpInCohort} likely attendees (${cohort.length} invited cards marked Lock or Likely)`;
     } else if (ui.summaryScope === "all") {
-      scopeLine.textContent = `Counting ${cohort.length} guest${cohort.length === 1 ? "" : "s"} · ${rsvpTotal(cohort)} people RSVP among invited`;
+      scopeLine.textContent = `Counting ${cohort.length} guest${cohort.length === 1 ? "" : "s"} · ${rsvpTotal(cohort)} invited people`;
     } else {
       scopeLine.textContent = `Counting ${cohort.length} in ${scopeLabel.toLowerCase()}`;
     }
@@ -648,6 +695,12 @@ function renderSummarySheet() {
     ))
     .join("");
 
+  const likelihoodBubbles = countBuckets(cohort, LIKELIHOOD_FILTERS, person => likelihoodFor(person).id, summaryCountWeight)
+    .map(bucket => bubbleHtml(bucket.label, bucket.count,
+      ["lock", "likely"].includes(bucket.id) ? "bubble-invited" : "bubble-muted",
+      "likelihood", bucket.id, `${Math.round(bucket.weight * 100)}%${bucket.id === "unassessed" ? " assumed" : ""}`))
+    .join("");
+
   const partyBuckets = [
     { id: "yes", label: "Wedding party" },
     { id: "no", label: "Not in party" },
@@ -692,6 +745,11 @@ function renderSummarySheet() {
       <section class="summary-section">
         <h2 class="summary-heading">Relationship</h2>
         <div class="bubble-grid">${relationshipBubbles}</div>
+      </section>
+      <section class="summary-section">
+        <h2 class="summary-heading">Attendance likelihood</h2>
+        <p class="hint">Invited people in this view: ${attendance.invited} · Estimated attendance: ~${attendance.estimate} · Lock or likely: ${attendance.likely} · Unassessed: ${attendance.unassessed}. Estimates include unnamed +1s at the guest’s weight; named guests count independently. Unassessed guests provisionally count at 50%. These are planning estimates, not RSVPs.</p>
+        <div class="bubble-grid">${likelihoodBubbles}</div>
       </section>
       <section class="summary-section">
         <h2 class="summary-heading">Wedding party</h2>
@@ -750,6 +808,9 @@ function applySummaryDrill(kind, value) {
   } else if (kind === "relationship") {
     ui.relationships.clear();
     ui.relationships.add(value);
+  } else if (kind === "likelihood") {
+    ui.likelihoods.clear();
+    ui.likelihoods.add(value);
   } else if (kind === "tag") {
     ui.tags.clear();
     ui.tags.add(value);
@@ -832,10 +893,10 @@ function renderPartyList() {
 
 function plusHint(person) {
   if (!person.unnamedPlusOne) {
-    return "An unnamed +1 counts as 2 people on your RSVP total when this guest is invited. It does not create another card.";
+    return "An unnamed +1 counts as 2 people in your invited headcount when this guest is invited. It does not create another card.";
   }
-  if (person.status === "invited") return "Counts as 2 people on your RSVP total (this guest and their plus-one).";
-  return "Not counted toward RSVP until this guest is invited.";
+  if (person.status === "invited") return "Counts as 2 people in your invited headcount (this guest and their plus-one).";
+  return "Not counted toward the invited headcount until this guest is invited.";
 }
 
 function syncPlusHint() {
@@ -890,6 +951,11 @@ function renderPanel() {
       <div class="field">
         <span>Relationship</span>
         <div class="choice-row">${choiceButtons("relationship", RELATIONSHIPS)}</div>
+      </div>
+      <div class="field">
+        <span>Attendance likelihood</span>
+        <div class="choice-row">${choiceButtons("likelihood", LIKELIHOODS)}</div>
+        <p class="hint">Lock 100%, Likely 75%, Unsure 50%, Unlikely 10%, Not attending 0%. Tap the selected choice again to clear it (unassessed, provisionally 50%). This does not change their invitation.</p>
       </div>
       <label class="check"><input type="checkbox" id="wedding-party"> Wedding party</label>
       <div class="field">
@@ -974,6 +1040,8 @@ function toggleSet(set, value) {
 function toggleFilter(kind, value) {
   if (kind === "side") toggleSet(ui.sides, value);
   else if (kind === "relationship") toggleSet(ui.relationships, value);
+  else if (kind === "likelihood") toggleSet(ui.likelihoods, value);
+  else if (kind === "attendees") ui.attendeesOnly = !ui.attendeesOnly;
   else if (kind === "tag") toggleSet(ui.tags, value);
   else if (kind === "weddingParty") {
     ui.weddingParty = !ui.weddingParty;
@@ -991,6 +1059,8 @@ function clearFilters() {
   ui.search = "";
   ui.sides.clear();
   ui.relationships.clear();
+  ui.likelihoods.clear();
+  ui.attendeesOnly = false;
   ui.weddingParty = false;
   ui.notWeddingParty = false;
   ui.hasPlusOne = false;
