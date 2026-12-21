@@ -8,7 +8,7 @@ const STATUSES = [
 
 const SUMMARY_SCOPES = [
   { id: "invited", label: "Invited" },
-  { id: "attendees", label: "Likely attendees" },
+  { id: "attendees", label: "Locked attendees" },
   { id: "maybe", label: "Maybe" },
   { id: "unsorted", label: "Not yet sorted" },
   { id: "all", label: "Everyone" },
@@ -29,16 +29,12 @@ const RELATIONSHIPS = [
 
 const LIKELIHOODS = [
   { id: "lock", label: "Lock", weight: 1 },
-  { id: "likely", label: "Likely", weight: 0.75 },
-  { id: "unsure", label: "Unsure", weight: 0.5 },
-  { id: "unlikely", label: "Unlikely", weight: 0.1 },
   { id: "not_attending", label: "Not attending", weight: 0 },
 ];
-const UNASSESSED = { id: "unassessed", label: "Unassessed", weight: 0.5 };
+const UNASSESSED = { id: "unassessed", label: "Unassessed", weight: null };
 const LIKELIHOOD_FILTERS = [...LIKELIHOODS, UNASSESSED];
 const likelihoodFor = (person) => LIKELIHOODS.find(item => item.id === person.likelihood) || UNASSESSED;
-const isLikelyAttendee = (person) => person.status === "invited" &&
-  (person.likelihood === "lock" || person.likelihood === "likely");
+const isLockedAttendee = (person) => person.status === "invited" && person.likelihood === "lock";
 
 const state = { version: 1, people: [], parties: [] };
 
@@ -222,7 +218,7 @@ function matches(person) {
   if (ui.sides.size && !ui.sides.has(person.side)) return false;
   if (ui.relationships.size && !ui.relationships.has(person.relationship)) return false;
   if (ui.likelihoods.size && !ui.likelihoods.has(likelihoodFor(person).id)) return false;
-  if (ui.attendeesOnly && !isLikelyAttendee(person)) return false;
+  if (ui.attendeesOnly && !isLockedAttendee(person)) return false;
   if (ui.weddingParty && !person.weddingParty) return false;
   if (ui.notWeddingParty && person.weddingParty) return false;
   if (ui.hasPlusOne && !personHasPlus(person)) return false;
@@ -415,9 +411,9 @@ function rsvpTotal(people) {
 function attendanceStats(people) {
   const invited = people.filter(person => person.status === "invited");
   const unassessed = rsvpTotal(invited.filter(person => likelihoodFor(person).id === "unassessed"));
-  const likely = rsvpTotal(invited.filter(isLikelyAttendee));
-  const estimate = Math.round(invited.reduce((sum, person) => sum + rsvpHeadcount(person) * likelihoodFor(person).weight, 0));
-  return { estimate, likely, unassessed, invited: rsvpTotal(invited) };
+  const locked = rsvpTotal(invited.filter(isLockedAttendee));
+  const notAttending = rsvpTotal(invited.filter(person => person.likelihood === "not_attending"));
+  return { locked, notAttending, unassessed, invited: rsvpTotal(invited) };
 }
 
 function summaryCountWeight(person) {
@@ -439,7 +435,7 @@ function renderSummary() {
       ? `${rsvp} invited people (${invited.length} cards, ${plusCards} with an unnamed +1)`
       : `${rsvp} invited people`;
     const attendance = attendanceStats(invited);
-    summary.textContent = `${rsvpLine} · ~${attendance.estimate} estimated attendees · ${attendance.likely} lock/likely · ${attendance.unassessed} unassessed (50% assumed) · ${unsorted} not yet sorted · ${maybe} maybe`;
+    summary.textContent = `${rsvpLine} · ${attendance.locked} locked attendees · ${attendance.notAttending} not attending · ${attendance.unassessed} unassessed · ${unsorted} not yet sorted · ${maybe} maybe`;
   }
 
   const filterLine = document.getElementById("filter-summary");
@@ -484,11 +480,11 @@ function renderFilters() {
     </div>
     <div class="filter-group">
       <span class="filter-label">Likelihood</span>
-      ${LIKELIHOOD_FILTERS.map(item => chip("likelihood", item.id, item.label, ui.likelihoods.has(item.id), `${Math.round(item.weight * 100)}% planning weight`)).join("")}
+      ${LIKELIHOOD_FILTERS.map(item => chip("likelihood", item.id, item.label, ui.likelihoods.has(item.id), item.weight === null ? "Not yet classified; excluded from locked headcount" : `${Math.round(item.weight * 100)}% planning weight`)).join("")}
     </div>
     <div class="filter-group">
       <span class="filter-label">More</span>
-      ${chip("attendees", "1", "Likely attendees only", ui.attendeesOnly, "Invited guests marked Lock or Likely")}
+      ${chip("attendees", "1", "Locked attendees only", ui.attendeesOnly, "Invited guests marked Lock")}
       ${chip("weddingParty", "1", "Wedding party", ui.weddingParty)}
       ${chip("hasPlusOne", "1", "Has a +1", ui.hasPlusOne, "Unnamed plus-one, or linked to another named guest")}
     </div>
@@ -503,8 +499,7 @@ function pillsHtml(person) {
   if (person.relationship) pills.push(`<span class="pill">${esc(labelFor(RELATIONSHIPS, person.relationship))}</span>`);
   if (person.likelihood) {
     const likelihood = likelihoodFor(person);
-    const style = ["lock", "likely"].includes(likelihood.id) ? "background:#e3f1e8;color:#24533b" :
-      likelihood.id === "unsure" ? "background:#f3ecdf;color:#6a542f" : "background:#f5e5e3;color:#803b3b";
+    const style = likelihood.id === "lock" ? "background:#e3f1e8;color:#24533b" : "background:#f5e5e3;color:#803b3b";
     pills.push(`<span class="pill" style="${style}" title="Attendance likelihood">${esc(likelihood.label)}</span>`);
   }
   if (person.weddingParty) pills.push(`<span class="pill pill-party">Wedding party</span>`);
@@ -578,7 +573,7 @@ function matchedPeople() {
 function summaryCohort() {
   const people = matchedPeople();
   if (ui.summaryScope === "all") return people;
-  if (ui.summaryScope === "attendees") return people.filter(isLikelyAttendee);
+  if (ui.summaryScope === "attendees") return people.filter(isLockedAttendee);
   return people.filter((person) => person.status === ui.summaryScope);
 }
 
@@ -628,7 +623,7 @@ function renderSummarySheet() {
         ? `${rsvpInCohort} invited people · ${cohort.length} invited cards (${plusCards} with an unnamed +1)`
         : `${rsvpInCohort} invited people · ${cohort.length} invited cards`;
     } else if (ui.summaryScope === "attendees") {
-      scopeLine.textContent = `${rsvpInCohort} likely attendees (${cohort.length} invited cards marked Lock or Likely)`;
+      scopeLine.textContent = `${rsvpInCohort} locked attendees (${cohort.length} invited cards marked Lock)`;
     } else if (ui.summaryScope === "all") {
       scopeLine.textContent = `Counting ${cohort.length} guest${cohort.length === 1 ? "" : "s"} · ${rsvpTotal(cohort)} invited people`;
     } else {
@@ -697,8 +692,8 @@ function renderSummarySheet() {
 
   const likelihoodBubbles = countBuckets(cohort, LIKELIHOOD_FILTERS, person => likelihoodFor(person).id, summaryCountWeight)
     .map(bucket => bubbleHtml(bucket.label, bucket.count,
-      ["lock", "likely"].includes(bucket.id) ? "bubble-invited" : "bubble-muted",
-      "likelihood", bucket.id, `${Math.round(bucket.weight * 100)}%${bucket.id === "unassessed" ? " assumed" : ""}`))
+      bucket.id === "lock" ? "bubble-invited" : "bubble-muted",
+      "likelihood", bucket.id, bucket.weight === null ? "Not yet classified" : `${Math.round(bucket.weight * 100)}%`))
     .join("");
 
   const partyBuckets = [
@@ -748,7 +743,7 @@ function renderSummarySheet() {
       </section>
       <section class="summary-section">
         <h2 class="summary-heading">Attendance likelihood</h2>
-        <p class="hint">Invited people in this view: ${attendance.invited} · Estimated attendance: ~${attendance.estimate} · Lock or likely: ${attendance.likely} · Unassessed: ${attendance.unassessed}. Estimates include unnamed +1s at the guest’s weight; named guests count independently. Unassessed guests provisionally count at 50%. These are planning estimates, not RSVPs.</p>
+        <p class="hint">Invited people in this view: ${attendance.invited} · Locked attendees: ${attendance.locked} · Not attending: ${attendance.notAttending} · Unassessed: ${attendance.unassessed}. Only locked invitees count toward attendance, including unnamed +1s. Named guests count independently. Unassessed guests are excluded until classified.</p>
         <div class="bubble-grid">${likelihoodBubbles}</div>
       </section>
       <section class="summary-section">
@@ -955,7 +950,7 @@ function renderPanel() {
       <div class="field">
         <span>Attendance likelihood</span>
         <div class="choice-row">${choiceButtons("likelihood", LIKELIHOODS)}</div>
-        <p class="hint">Lock 100%, Likely 75%, Unsure 50%, Unlikely 10%, Not attending 0%. Tap the selected choice again to clear it (unassessed, provisionally 50%). This does not change their invitation.</p>
+        <p class="hint">Lock = 100%; Not attending = 0%. Tap the selected choice again to clear it. Unassessed guests are not counted toward attendance. This does not change their invitation.</p>
       </div>
       <label class="check"><input type="checkbox" id="wedding-party"> Wedding party</label>
       <div class="field">
